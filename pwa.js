@@ -23,7 +23,54 @@
   };
  }
  const dict = makeDictation();
- window.claude = { use: name => Promise.resolve(name === 'dictation' ? dict : null) };
+ window.STANDALONE = true;
+ /* Tutor IA con Gemini (clave gratuita del usuario, guardada solo en su dispositivo) */
+ const KEYN = 'chispa-gemini-key';
+ const getKey = () => { try { return localStorage.getItem(KEYN) || ''; } catch (e) { return ''; } };
+ const MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-2.5-flash'];
+ async function gemini(input, json, key) {
+  key = key || getKey();
+  const msgs = typeof input === 'string' ? [{ role: 'user', content: input }] : input;
+  const body = { contents: msgs.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })), generationConfig: json ? { responseMimeType: 'application/json' } : {} };
+  let last = null;
+  for (const model of MODELS) {
+   let r;
+   try { r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body) }); }
+   catch (e) { throw { msg: 'Sin conexión a internet. El tutor IA necesita internet.' }; }
+   if (r.status === 404) { last = r; continue; }
+   if (r.status === 429) throw { code: 'rate_limited', msg: 'Hiciste muchas consultas seguidas. Esperá un minuto y probá de nuevo.' };
+   if (r.status === 400 || r.status === 401 || r.status === 403) throw { code: 'bad_key', msg: 'La clave de Gemini no es válida. Revisala en la sección Tutor IA.' };
+   if (!r.ok) throw { msg: 'El servicio de IA no respondió (' + r.status + '). Probá de nuevo.' };
+   const d = await r.json();
+   const text = ((d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || []).map(p => p.text || '').join('');
+   if (!text) throw { msg: 'La IA no devolvió respuesta. Probá reformular la pregunta.' };
+   return text;
+  }
+  throw { msg: 'No se encontró un modelo disponible (' + (last && last.status) + ').' };
+ }
+ function makeSample() {
+  const f = async (input, opts = {}) => { const text = await gemini(input, false); if (opts.onText) try { opts.onText({ text, delta: text }); } catch (e) {} return { text, truncated: false }; };
+  f.json = async input => { const t = await gemini(input, true); try { return JSON.parse(t); } catch (e) { const m = t.match(/[\[{][\s\S]*[\]}]/); if (m) return JSON.parse(m[0]); throw { msg: 'La IA devolvió un formato inesperado. Probá de nuevo.' }; } };
+  f.limits = async () => ({ images: false });
+  return f;
+ }
+ window.claude = { use: name => Promise.resolve(name === 'dictation' ? dict : name === 'sample' ? (getKey() ? makeSample() : null) : null) };
+ window.setupTutor = box => {
+  const d = document.createElement('div'); d.className = 'msg ai'; d.style.maxWidth = '100%';
+  d.innerHTML = '<h4 style="margin:0 0 6px;font-size:18px">Activá el tutor IA gratis (2 minutos)</h4>' +
+   '<ol style="margin:6px 0 10px;padding-left:20px"><li>Entrá a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener"><b>aistudio.google.com/apikey</b></a> con tu cuenta de Google.</li><li>Tocá <b>Create API key</b> (crear clave) y copiala.</li><li>Pegala acá abajo y tocá <b>Activar</b>.</li></ol>' +
+   '<div style="display:flex;gap:8px;flex-wrap:wrap"><input class="inp" id="gk" placeholder="Pegá tu clave acá" autocomplete="off" style="flex:1 1 220px"><button class="btn" id="gkb">Activar</button></div>' +
+   '<p class="small mut" style="margin:8px 0 0">Es gratis. La clave queda guardada solo en este dispositivo; en otro celular o compu la pegás de nuevo.</p><div id="gkm" class="small" style="margin-top:6px"></div>';
+  box.prepend(d);
+  const b = d.querySelector('#gkb'), inp = d.querySelector('#gk'), msg = d.querySelector('#gkm');
+  b.onclick = async () => {
+   const k = inp.value.trim(); if (!k) return;
+   b.disabled = true; b.textContent = 'Probando…'; msg.textContent = '';
+   try { await gemini('Reply only: OK', false, k); localStorage.setItem(KEYN, k); msg.textContent = '¡Listo! Activando el tutor…'; setTimeout(() => location.reload(), 600); }
+   catch (e) { b.disabled = false; b.textContent = 'Activar'; msg.textContent = (e && e.msg) || 'No funcionó. Revisá la clave.'; }
+  };
+ };
+ window.clearTutorKey = () => { try { localStorage.removeItem(KEYN); } catch (e) {} };
 
  window.FAQ = [
   ["¿Cuál es la diferencia entre since y for?", "**for** + cantidad de tiempo: **for three years** (durante tres años).\n**since** + momento de inicio: **since 2020**, **since Monday** (desde).\nLos dos suelen ir con presente perfecto: **I have lived here for 5 years / since 2019.**"],

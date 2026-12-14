@@ -139,15 +139,45 @@ function enVoice() {
  const m = v => v.lang.replace('_', '-').toLowerCase() === want.toLowerCase();
  return vs.find(v => m(v) && /natural|google|samantha|daniel|premium|enhanced|neural/i.test(v.name)) || vs.find(m) || vs[0] || null;
 }
+const chunks = t => { const out = []; (t.match(/[^.!?]+[.!?]*\s*/g) || [t]).forEach(x => { x = x.trim(); if (!x) return; while (x.length > 180) { let k = x.lastIndexOf(' ', 180); if (k < 40) k = 180; out.push(x.slice(0, k)); x = x.slice(k).trim(); } if (x) out.push(x); }); return out; };
+let audioEl = null;
+function webAudio(text, rate) { // respaldo: audio en línea (solo fuera de Claude)
+ if (!window.STANDALONE) return false;
+ const parts = chunks(text); let i = 0;
+ audioEl = audioEl || new Audio();
+ const play = () => { if (i >= parts.length) return; audioEl.src = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + (S.set.accent === 'UK' ? 'en-GB' : 'en-US') + '&q=' + encodeURIComponent(parts[i++]); audioEl.playbackRate = rate; audioEl.onended = play; audioEl.play().catch(() => { if (!say.warned) { say.warned = 1; toast('No se pudo reproducir el audio. Revisá que el celular no esté en silencio y que tengas internet.'); } }); };
+ play(); return true;
+}
 function say(text, slow) {
  if (!text) return;
  const rate = (slow ? 0.7 : 1) * (S.set.rate || 1);
+ if (!voices.length) loadVoices();
  const v = enVoice();
  const useClaude = TTS && (S.set.voice === 'claude' || (S.set.voice === 'auto' && !v));
  if (useClaude) { try { TTS.speak(text, { language: 'en', rate: Math.max(0.7, Math.min(1.5, rate)) }).catch(() => {}); } catch (e) {} return; }
- if (synth && v) { try { synth.cancel(); const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; u.rate = rate * 0.95; synth.speak(u); } catch (e) {} return; }
+ if (S.set.voice === 'online' && webAudio(text, rate)) return;
+ if (synth && (v || !TTS)) {
+  try {
+   if (audioEl) audioEl.pause();
+   const go = () => {
+    let failed = false;
+    chunks(text).forEach((part, k) => {
+     const u = new SpeechSynthesisUtterance(part);
+     if (v) u.voice = v;
+     u.lang = v ? v.lang : (S.set.accent === 'UK' ? 'en-GB' : 'en-US');
+     u.rate = rate * 0.95;
+     u.onerror = e => { if (failed || (e && (e.error === 'interrupted' || e.error === 'canceled'))) return; failed = true; synth.cancel(); if (!webAudio(text, rate) && !say.warned) { say.warned = 1; toast('Tu dispositivo no tiene voz en inglés instalada. En Perfil elegí la voz "En línea".'); } };
+     synth.speak(u);
+    });
+    try { synth.resume(); } catch (e) {}
+   };
+   if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 60); } else go();
+  } catch (e) { webAudio(text, rate); }
+  return;
+ }
  if (TTS) { try { TTS.speak(text, { language: 'en', rate: Math.max(0.7, rate) }).catch(() => {}); } catch (e) {} return; }
- if (!say.warned) { say.warned = 1; toast('Este navegador no tiene voz en inglés. Probá con Chrome o Safari, o elegí la voz de Claude en Perfil.'); }
+ if (webAudio(text, rate)) return;
+ if (!say.warned) { say.warned = 1; toast('Este navegador no tiene voz en inglés. Probá con Chrome o Safari.'); }
 }
 let AC = null;
 function sfx(ok) {
@@ -356,7 +386,7 @@ function bindWordPop(root) {
  });
 }
 function uAI(u, b) {
- if (!SAMPLE) { b.innerHTML = `<div class="empty"><h3>La práctica con IA funciona dentro de Claude</h3><p>Acá tenés todas las lecciones y ejercicios del curso. Para generar ejercicios nuevos ilimitados con IA, abrí la versión de Claude.</p><a class="btn" href="${CLAUDE_URL}" target="_blank" rel="noopener" style="text-decoration:none">Abrir versión con IA</a></div>`; return; }
+ if (!SAMPLE) { b.innerHTML = `<div class="empty"><h3>Activá el tutor IA</h3><p>Para generar ejercicios nuevos ilimitados, activá el tutor IA (es gratis) desde la sección Tutor IA.</p><a class="btn" href="#tutor" style="text-decoration:none">Ir a Tutor IA</a></div>`; return; }
  b.innerHTML = `<div class="box"><h4>Ejercicios nuevos e ilimitados</h4><p class="mut">La IA crea ejercicios distintos cada vez sobre <b>${esc(u.g)}</b> y el vocabulario de esta unidad, a tu nivel.</p><button class="btn acc" id="gen">${ic('spark', 18)} Generar 8 ejercicios</button></div>
  <div class="box"><h4>Escribí y recibí corrección</h4><p class="mut">Escribí 2 o 3 oraciones en inglés usando ${esc(u.g)}. El tutor te las corrige y explica.</p><textarea class="inp" id="wr" rows="4" placeholder="Escribí acá en inglés..."></textarea><div style="margin-top:10px"><button class="btn" id="cor">Corregir</button></div><div id="corOut"></div></div>`;
  $('#gen', b).onclick = async () => {
@@ -377,7 +407,7 @@ function uAI(u, b) {
   } catch (e) { out.innerHTML = ''; toast(aiErr(e)); }
  };
 }
-const aiErr = e => e && e.code === 'rate_limited' ? 'Muchas consultas seguidas. Esperá un minuto.' : e && e.code === 'not_granted' ? 'No se otorgó permiso para usar la IA.' : 'No se pudo conectar con la IA. Probá de nuevo.';
+const aiErr = e => e && e.msg ? e.msg : e && e.code === 'rate_limited' ? 'Muchas consultas seguidas. Esperá un minuto.' : e && e.code === 'not_granted' ? 'No se otorgó permiso para usar la IA.' : 'No se pudo conectar con la IA. Probá de nuevo.';
 async function aiJSON(prompt) {
  if (typeof SAMPLE.json === 'function') return await SAMPLE.json(prompt, { cache: false });
  const r = await SAMPLE(prompt, { cache: false }); const m = r.text.match(/[\[{][\s\S]*[\]}]/); return JSON.parse(m[0]);
@@ -710,8 +740,9 @@ function vTutor(m) {
  $('#clr', m).onclick = () => { CHAT[tMode === 'talk' ? 'talk' : tMode] = []; saveChat(); vTutor(m); };
  if (!SAMPLE) {
   const F = window.FAQ || [];
-  box.innerHTML = `<div class="msg ai" style="max-width:100%"><b>Dudas frecuentes.</b> Tocá una pregunta para ver la respuesta. Para preguntarle cualquier cosa a la IA, conversar en inglés o corregir textos, abrí la <a href="${CLAUDE_URL}" target="_blank" rel="noopener">versión con tutor IA</a>.</div>` + F.map((f, k) => `<details class="msg ai" style="max-width:100%"><summary style="cursor:pointer;font-weight:700">${esc(f[0])}</summary><div style="margin-top:8px">${md(f[1])}</div></details>`).join('');
+  box.innerHTML = `<div class="msg ai" style="max-width:100%"><b>Dudas frecuentes.</b> Tocá una pregunta para ver la respuesta. ${window.STANDALONE ? 'Para preguntarle cualquier cosa a la IA, conversar en inglés o corregir textos, activá el tutor IA (abajo).' : 'Para preguntarle cualquier cosa a la IA, abrí la app dentro de Claude.'}</div>` + F.map((f, k) => `<details class="msg ai" style="max-width:100%"><summary style="cursor:pointer;font-weight:700">${esc(f[0])}</summary><div style="margin-top:8px">${md(f[1])}</div></details>`).join('');
   $('.composer', m).style.display = 'none'; $('.modes', m).style.display = 'none';
+  if (window.setupTutor) window.setupTutor(box);
  }
  const key = tMode; const hist = chatOf(key);
  const drawMsgs = () => {
@@ -800,12 +831,13 @@ function vProfile(m) {
  <div class="ach">${ACH.map(([n, f]) => `<span class="chip ${f() ? 'got' : ''}">${ic(f() ? 'star' : 'lock', 16)} ${esc(n)}</span>`).join('')}</div>
  <h3 class="sec">Ajustes</h3>
  <div class="set"><div><b>Meta diaria</b><div class="small mut">XP por día para mantener la racha verde</div></div>${seg('goal', [[10, '10'], [20, '20'], [30, '30'], [50, '50'], [100, '100']])}</div>
- <div class="set"><div><b>Voz</b><div class="small mut">Automática usa la del navegador y, si no hay, la de Claude</div></div>${seg('voice', [['auto', 'Automática'], ['browser', 'Navegador'], ['claude', 'Claude']])}</div>
+ <div class="set"><div><b>Voz</b><div class="small mut">${window.STANDALONE ? 'Si no escuchás nada, elegí En línea (necesita internet)' : 'Automática usa la del navegador y, si no hay, la de Claude'}</div></div>${seg('voice', window.STANDALONE ? [['auto', 'Del dispositivo'], ['online', 'En línea']] : [['auto', 'Automática'], ['browser', 'Navegador'], ['claude', 'Claude']])}</div>
  <div class="set"><div><b>Acento</b></div>${seg('accent', [['US', 'Estados Unidos'], ['UK', 'Reino Unido']])}</div>
  <div class="set"><div><b>Velocidad de audio</b></div>${seg('rate', [[0.8, 'Lenta'], [1, 'Normal'], [1.2, 'Rápida']])}</div>
  <div class="set"><div><b>Sonidos</b></div>${seg('sfx', [[true, 'Sí'], [false, 'No']])}</div>
  <div class="set"><div><b>Leer en voz alta al tutor</b><div class="small mut">En el modo conversación</div></div>${seg('autoread', [[true, 'Sí'], [false, 'No']])}</div>
  <div class="set"><div><b>Probar la voz</b></div><button class="btn sm ghost" data-say="Hello! Welcome to your English course. Let's learn together.">${ic('speaker', 18)} Escuchar</button></div>
+ ${window.STANDALONE && window.clearTutorKey ? `<div class="set"><div><b>Tutor IA</b><div class="small mut">${localStorage.getItem('chispa-gemini-key') ? 'Activado con tu clave de Gemini' : 'Sin activar: activalo gratis en la sección Tutor IA'}</div></div>${localStorage.getItem('chispa-gemini-key') ? '<button class="btn sm ghost" id="rmk">Quitar clave</button>' : '<a class="btn sm ghost" href="#tutor" style="text-decoration:none">Activar</a>'}</div>` : ''}
  <div class="set"><div><b>Test de nivel</b><div class="small mut">Te ubica en tu nivel y desbloquea lo que ya sabés</div></div><button class="btn sm ghost" id="plc">Hacer test</button></div>
  <h3 class="sec">Copia de seguridad</h3>
  <p class="mut small" id="syncInfo">${DOC ? 'Tu progreso se guarda automáticamente en tu cuenta de Claude, así lo ves en la compu y en el celular.' : 'Tu progreso se guarda en este dispositivo. Abrí la app con tu cuenta de Claude para sincronizarlo entre dispositivos.'} También podés copiar un código de respaldo.</p>
@@ -818,6 +850,7 @@ function vProfile(m) {
   if (k === 'goal') S.goal = v; else S.set[k] = v; save(); vProfile(m); top();
  }));
  $('#plc', m).onclick = placement;
+ const rmk = $('#rmk', m); if (rmk) rmk.onclick = () => { window.clearTutorKey(); location.reload(); };
  $('#cp', m).onclick = () => { const code = btoa(unescape(encodeURIComponent(JSON.stringify(S)))); navigator.clipboard.writeText(code).then(() => toast('Código copiado. Guardalo en un lugar seguro.')).catch(() => { $('#rsBox', m).style.display = 'block'; $('#rsT', m).value = code; toast('Copialo manualmente del recuadro.'); }); };
  $('#rs', m).onclick = () => { $('#rsBox', m).style.display = 'block'; $('#rsT', m).value = ''; };
  $('#rsGo', m).onclick = () => { try { const o = fix(JSON.parse(decodeURIComponent(escape(atob($('#rsT', m).value.trim()))))); S = merge(S, o); S.upd = Date.now(); save(); toast('Progreso restaurado.'); render(); } catch (e) { toast('El código no es válido.'); } };
