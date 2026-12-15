@@ -110,4 +110,53 @@
   const top = document.getElementById('top'); top && top.insertBefore(b, top.querySelector('.sp').nextSibling);
  }
  addEventListener('load', () => { if (ios && !standalone) showBtn(); });
+
+ /* ===== recordatorio diario 21:00 (notificaciones push) ===== */
+ const PUSH_URL = 'https://zqynwfectjrhbhetmmzp.supabase.co/functions/v1/chispa-push';
+ const VAPID = 'BNdS_N5RFjAKv3GR2ZiDX7mYJ6LJ59Qh2A0Cs4ffCkir8jzE6udSCht96QEmqmBL7vmA2g1dyCycddcg6exdTn4';
+ const pushOK = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+ const b64 = s => { const p = '='.repeat((4 - s.length % 4) % 4), r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)); };
+ const api = body => fetch(PUSH_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+ const getSub = async () => { if (!pushOK()) return null; const reg = await navigator.serviceWorker.ready; return reg.pushManager.getSubscription(); };
+ // guarda el último día practicado para que el service worker elija el mensaje correcto
+ function idbSet(k, v) { try { const o = indexedDB.open('chispa', 1); o.onupgradeneeded = () => o.result.createObjectStore('kv'); o.onsuccess = () => { const tx = o.result.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); }; } catch (e) {} }
+ window.onPractice = async (day, streak) => {
+  idbSet('lastDay', day); idbSet('streak', streak);
+  const key = day + ':' + streak; if (localStorage.getItem('chispa-push-rep') === key) return;
+  try { const s = await getSub(); if (!s) return; await api({ action: 'practice', endpoint: s.endpoint, day, streak }); localStorage.setItem('chispa-push-rep', key); } catch (e) {}
+ };
+ async function enable(day, streak) {
+  if (Notification.permission === 'denied') throw new Error('denied');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('denied');
+  const reg = await navigator.serviceWorker.ready;
+  let s = await reg.pushManager.getSubscription();
+  if (!s) s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(VAPID) });
+  const r = await api({ action: 'subscribe', sub: s.toJSON(), day, streak });
+  if (!r.ok) throw new Error('server');
+  localStorage.removeItem('chispa-push-rep');
+  return s;
+ }
+ window.setupReminder = async (el, info) => {
+  if (!el) return;
+  const row = (sub, btns) => { el.innerHTML = `<div class="set"><div><b>Recordatorio diario 21:00</b><div class="small mut">${sub}</div></div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${btns}</div></div>`; };
+  const msg = t => { const box = document.getElementById('toast'); if (!box) return; const d = document.createElement('div'); d.textContent = t; box.appendChild(d); setTimeout(() => d.remove(), 6000); };
+  if (ios && !standalone) return row('En iPhone primero instalá la app: en Safari tocá Compartir → "Agregar a pantalla de inicio" y abrila desde el ícono.', '');
+  if (!pushOK()) return row('Este navegador no permite notificaciones. Probá con Chrome (Android) o instalando la app.', '');
+  if (Notification.permission === 'denied') return row('Bloqueaste las notificaciones. Habilitalas en los ajustes del navegador o del celular para esta app.', '');
+  let s = null; try { s = await getSub(); } catch (e) {}
+  if (s) {
+   row('Activado: a las 21:00 te aviso si te falta practicar, o te felicito si ya practicaste.', '<button class="btn sm ghost" id="rmTest">Probar</button><button class="btn sm ghost" id="rmOff">Desactivar</button>');
+   el.querySelector('#rmTest').onclick = async () => { try { const r = await api({ action: 'test', endpoint: s.endpoint }); if (r.result === 'sent') msg('Listo, te llega una notificación de prueba en unos segundos.'); else if (r.error === 'nosub') { await enable(info.day(), info.streak()); msg('Reactivado. Tocá Probar de nuevo.'); } else msg('No se pudo enviar la prueba. Intentá de nuevo.'); } catch (e) { msg('Sin conexión. Probá de nuevo con internet.'); } };
+   el.querySelector('#rmOff').onclick = async () => { try { await api({ action: 'unsubscribe', endpoint: s.endpoint }); } catch (e) {} try { await s.unsubscribe(); } catch (e) {} msg('Recordatorio desactivado.'); window.setupReminder(el, info); };
+  } else {
+   row('Te aviso todos los días a las 21:00 (hora de Argentina) si todavía no practicaste.', '<button class="btn sm" id="rmOn">Activar</button>');
+   el.querySelector('#rmOn').onclick = async () => {
+    try { await enable(info.day(), info.streak()); msg('¡Listo! Todos los días a las 21:00 te llega el aviso. 🔔'); window.setupReminder(el, info); }
+    catch (e) { msg(e.message === 'denied' ? 'Necesito tu permiso para mandarte notificaciones. Tocá Activar y elegí Permitir.' : 'No se pudo activar. Revisá tu conexión e intentá de nuevo.'); window.setupReminder(el, info); }
+   };
+  }
+ };
+ // si ya está activado, renueva la suscripción en el servidor una vez por día (por si el celular la cambió)
+ addEventListener('load', () => setTimeout(async () => { try { const s = await getSub(); const d = new Date().toDateString(); if (s && localStorage.getItem('chispa-push-sync') !== d) { await api({ action: 'subscribe', sub: s.toJSON() }); localStorage.setItem('chispa-push-sync', d); } } catch (e) {} }, 3000));
 })();

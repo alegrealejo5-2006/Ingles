@@ -241,6 +241,7 @@ function addXP(n) {
  S.best = Math.max(S.best, streak());
  if (S.days[today()] >= S.goal && S.goalDay !== today()) { S.goalDay = today(); setTimeout(() => toast('¡Meta diaria cumplida! Racha: ' + fireTxt(streak())), 600); }
  save(); top();
+ if (window.onPractice) try { window.onPractice(today(), streak()); } catch (e) {}
 }
 const isDone = u => !!(S.done[u.id] || S.skip[u.lv.id]);
 const isOpen = u => u.n === 0 || isDone(u) || isDone(UNITS[u.n - 1]);
@@ -860,6 +861,7 @@ function vProfile(m) {
  <div class="set"><div><b>Sonidos</b></div>${seg('sfx', [[true, 'Sí'], [false, 'No']])}</div>
  <div class="set"><div><b>Leer en voz alta al tutor</b><div class="small mut">En el modo conversación</div></div>${seg('autoread', [[true, 'Sí'], [false, 'No']])}</div>
  <div class="set"><div><b>Probar la voz</b></div><button class="btn sm ghost" data-say="Hello! Welcome to your English course. Let's learn together.">${ic('speaker', 18)} Escuchar</button></div>
+ ${window.setupReminder ? '<div id="remind"></div>' : ''}
  ${window.STANDALONE && window.clearTutorKey ? `<div class="set"><div><b>Tutor IA</b><div class="small mut">${localStorage.getItem('chispa-gemini-key') ? 'Activado con tu clave de Gemini' : 'Sin activar: activalo gratis en la sección Tutor IA'}</div></div>${localStorage.getItem('chispa-gemini-key') ? '<button class="btn sm ghost" id="rmk">Quitar clave</button>' : '<a class="btn sm ghost" href="#tutor" style="text-decoration:none">Activar</a>'}</div>` : ''}
  <div class="set"><div><b>Test de nivel</b><div class="small mut">Te ubica en tu nivel y desbloquea lo que ya sabés</div></div><button class="btn sm ghost" id="plc">Hacer test</button></div>
  <h3 class="sec">Copia de seguridad</h3>
@@ -873,6 +875,7 @@ function vProfile(m) {
   if (k === 'goal') S.goal = v; else S.set[k] = v; save(); vProfile(m); top();
  }));
  $('#plc', m).onclick = placement;
+ if (window.setupReminder) window.setupReminder($('#remind', m), { day: () => (S.days[today()] > 0 ? today() : null), streak });
  const rmk = $('#rmk', m); if (rmk) rmk.onclick = () => { window.clearTutorKey(); location.reload(); };
  $('#cp', m).onclick = () => { const code = btoa(unescape(encodeURIComponent(JSON.stringify(S)))); navigator.clipboard.writeText(code).then(() => toast('Código copiado. Guardalo en un lugar seguro.')).catch(() => { $('#rsBox', m).style.display = 'block'; $('#rsT', m).value = code; toast('Copialo manualmente del recuadro.'); }); };
  $('#rs', m).onclick = () => { $('#rsBox', m).style.display = 'block'; $('#rsT', m).value = ''; };
@@ -881,4 +884,5 @@ function vProfile(m) {
 }
 
 route();
+setTimeout(() => { if (window.onPractice && S.days[today()] > 0) try { window.onPractice(today(), streak()); } catch (e) {} }, 4000);
 }
