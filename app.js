@@ -129,6 +129,7 @@ waitClaude().then(c => {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullRemote(); else if (DOC && S.upd) pushRemote(); });
 
 /* ============ audio ============ */
+// Orden: 1) MP3 pregrabado (versión web, voz natural)  2) voz en línea  3) voz del dispositivo / Claude
 const synth = window.speechSynthesis;
 let voices = [];
 const loadVoices = () => { try { voices = synth ? synth.getVoices() : []; } catch (e) { voices = []; } };
@@ -140,45 +141,67 @@ function enVoice() {
  return vs.find(v => m(v) && /natural|google|samantha|daniel|premium|enhanced|neural/i.test(v.name)) || vs.find(m) || vs[0] || null;
 }
 const chunks = t => { const out = []; (t.match(/[^.!?]+[.!?]*\s*/g) || [t]).forEach(x => { x = x.trim(); if (!x) return; while (x.length > 180) { let k = x.lastIndexOf(' ', 180); if (k < 40) k = 180; out.push(x.slice(0, k)); x = x.slice(k).trim(); } if (x) out.push(x); }); return out; };
-let audioEl = null;
-function webAudio(text, rate) { // respaldo: audio en línea (solo fuera de Claude)
- if (!window.STANDALONE) return false;
- const parts = chunks(text); let i = 0;
- audioEl = audioEl || new Audio();
- const play = () => { if (i >= parts.length) return; audioEl.src = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + (S.set.accent === 'UK' ? 'en-GB' : 'en-US') + '&q=' + encodeURIComponent(parts[i++]); audioEl.playbackRate = rate; audioEl.onended = play; audioEl.play().catch(() => { if (!say.warned) { say.warned = 1; toast('No se pudo reproducir el audio. Revisá que el celular no esté en silencio y que tengas internet.'); } }); };
- play(); return true;
+const audKey = t => { let x = 0x811c9dc5; const s = t.trim().replace(/\s+/g, ' ').toLowerCase(); for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; } return x.toString(36); };
+const AUD = new Set(String(window.AUD_KEYS || '').split(',').filter(Boolean));
+const SILENT = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//OEwAAAAAAAAAAAAEluZm8AAAAPAAAABwAAA2AAVVVVVVVVVVVVVVVVVVVxcXFxcXFxcXFxcXFxcY6Ojo6Ojo6Ojo6Ojo6Oqqqqqqqqqqqqqqqqqqqqx8fHx8fHx8fHx8fHx8fj4+Pj4+Pj4+Pj4+Pj4///////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQEIAAAAAAAAANgmVBi7QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//NExAAAAANIAAAAAExBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExFMAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExKYAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExKwAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExKwAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NExKwAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NExKwAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV';
+const player = new Audio(); player.preload = 'auto'; try { player.setAttribute('playsinline', ''); } catch (e) {}
+let unlocked = false, playId = 0;
+function unlockAudio() { // iPhone/Android: el primer toque habilita el reproductor para siempre
+ if (unlocked) return; unlocked = true;
+ try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} // iPhone: suena aunque esté en silencio
+ try { player.src = SILENT; player.muted = false; const p = player.play(); if (p) p.catch(e => { if (e && e.name === 'NotAllowedError') unlocked = false; }); } catch (e) { unlocked = false; }
+ try { if (synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); } } catch (e) {}
 }
-function say(text, slow) {
- if (!text) return;
- const rate = (slow ? 0.7 : 1) * (S.set.rate || 1);
+['pointerdown', 'touchstart', 'touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, unlockAudio, { capture: true, passive: true }));
+function audioFail(msg) { if (!say.warned) { say.warned = 1; toast(msg); } }
+function playQueue(urls, rate, onFail) { // reproduce una lista de URLs con un único reproductor
+ const id = ++playId; let i = 0;
+ try { if (synth && (synth.speaking || synth.pending)) synth.cancel(); } catch (e) {}
+ const next = () => {
+  if (id !== playId || i >= urls.length) return;
+  player.onended = next;
+  player.onerror = () => { if (id === playId) { playId++; onFail && onFail(); } };
+  player.src = urls[i++];
+  player.playbackRate = rate; player.defaultPlaybackRate = rate;
+  try { player.preservesPitch = true; player.webkitPreservesPitch = true; } catch (e) {}
+  const p = player.play();
+  if (p) p.catch(err => { if (id !== playId) return; if (err && err.name === 'NotAllowedError') { playId++; audioFail('Tocá la pantalla una vez y volvé a tocar el parlante 🔊'); } else if (err && err.name !== 'AbortError') { playId++; onFail && onFail(); } });
+ };
+ next();
+}
+const onlineUrl = part => 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + (S.set.accent === 'UK' ? 'en-GB' : 'en-US') + '&q=' + encodeURIComponent(part);
+function deviceSay(text, rate) {
  if (!voices.length) loadVoices();
  const v = enVoice();
- const useClaude = TTS && (S.set.voice === 'claude' || (S.set.voice === 'auto' && !v));
- if (useClaude) { try { TTS.speak(text, { language: 'en', rate: Math.max(0.7, Math.min(1.5, rate)) }).catch(() => {}); } catch (e) {} return; }
- if (S.set.voice === 'online' && webAudio(text, rate)) return;
- if (synth && (v || !TTS)) {
-  try {
-   if (audioEl) audioEl.pause();
-   const go = () => {
-    let failed = false;
-    chunks(text).forEach((part, k) => {
-     const u = new SpeechSynthesisUtterance(part);
-     if (v) u.voice = v;
-     u.lang = v ? v.lang : (S.set.accent === 'UK' ? 'en-GB' : 'en-US');
-     u.rate = rate * 0.95;
-     u.onerror = e => { if (failed || (e && (e.error === 'interrupted' || e.error === 'canceled'))) return; failed = true; synth.cancel(); if (!webAudio(text, rate) && !say.warned) { say.warned = 1; toast('Tu dispositivo no tiene voz en inglés instalada. En Perfil elegí la voz "En línea".'); } };
-     synth.speak(u);
-    });
-    try { synth.resume(); } catch (e) {}
-   };
-   if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 60); } else go();
-  } catch (e) { webAudio(text, rate); }
-  return;
- }
- if (TTS) { try { TTS.speak(text, { language: 'en', rate: Math.max(0.7, rate) }).catch(() => {}); } catch (e) {} return; }
- if (webAudio(text, rate)) return;
- if (!say.warned) { say.warned = 1; toast('Este navegador no tiene voz en inglés. Probá con Chrome o Safari.'); }
+ if (TTS && (S.set.voice === 'claude' || (S.set.voice === 'auto' && !v))) { try { TTS.speak(text, { language: 'en', rate: Math.max(0.7, Math.min(1.5, rate)) }).catch(() => {}); } catch (e) {} return true; }
+ if (!synth) return false;
+ try {
+  playId++; try { player.pause(); } catch (e) {}
+  const go = () => {
+   chunks(text).forEach(part => {
+    const u = new SpeechSynthesisUtterance(part);
+    if (v) u.voice = v;
+    u.lang = v ? v.lang : (S.set.accent === 'UK' ? 'en-GB' : 'en-US');
+    u.rate = rate * 0.95;
+    u.onerror = e => { if (e && (e.error === 'interrupted' || e.error === 'canceled')) return; audioFail('Tu celular no tiene voz en inglés. Revisá que tengas internet para escuchar la voz natural.'); };
+    synth.speak(u);
+   });
+   try { synth.resume(); } catch (e) {}
+  };
+  if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 60); } else go();
+  return true;
+ } catch (e) { return false; }
 }
+function say(text, slow) {
+ text = String(text || '').trim(); if (!text) return;
+ const rate = (slow ? 0.72 : 1) * (S.set.rate || 1);
+ if (!window.STANDALONE || S.set.voice === 'device') { if (!deviceSay(text, rate)) audioFail('Este navegador no tiene voz en inglés. Probá con Chrome o Safari.'); return; }
+ const fallback = () => { if (!deviceSay(text, rate)) audioFail('No se pudo reproducir el audio. Revisá el volumen y que tengas internet.'); };
+ const k = audKey(text);
+ if (S.set.accent !== 'UK' && AUD.has(k)) return playQueue([(window.AUD_BASE || 'audio/') + k + '.mp3'], rate, () => playQueue(chunks(text).map(onlineUrl), rate, fallback));
+ playQueue(chunks(text).map(onlineUrl), rate, fallback);
+}
+window.__aud = { say, player, AUD, audKey, unlocked: () => unlocked };
 let AC = null;
 function sfx(ok) {
  if (!S.set.sfx) return;
@@ -831,7 +854,7 @@ function vProfile(m) {
  <div class="ach">${ACH.map(([n, f]) => `<span class="chip ${f() ? 'got' : ''}">${ic(f() ? 'star' : 'lock', 16)} ${esc(n)}</span>`).join('')}</div>
  <h3 class="sec">Ajustes</h3>
  <div class="set"><div><b>Meta diaria</b><div class="small mut">XP por día para mantener la racha verde</div></div>${seg('goal', [[10, '10'], [20, '20'], [30, '30'], [50, '50'], [100, '100']])}</div>
- <div class="set"><div><b>Voz</b><div class="small mut">${window.STANDALONE ? 'Si no escuchás nada, elegí En línea (necesita internet)' : 'Automática usa la del navegador y, si no hay, la de Claude'}</div></div>${seg('voice', window.STANDALONE ? [['auto', 'Del dispositivo'], ['online', 'En línea']] : [['auto', 'Automática'], ['browser', 'Navegador'], ['claude', 'Claude']])}</div>
+ <div class="set"><div><b>Voz</b><div class="small mut">${window.STANDALONE ? 'Natural: voz grabada de alta calidad (recomendada)' : 'Automática usa la del navegador y, si no hay, la de Claude'}</div></div>${seg('voice', window.STANDALONE ? [['auto', 'Natural'], ['device', 'Del dispositivo']] : [['auto', 'Automática'], ['browser', 'Navegador'], ['claude', 'Claude']])}</div>
  <div class="set"><div><b>Acento</b></div>${seg('accent', [['US', 'Estados Unidos'], ['UK', 'Reino Unido']])}</div>
  <div class="set"><div><b>Velocidad de audio</b></div>${seg('rate', [[0.8, 'Lenta'], [1, 'Normal'], [1.2, 'Rápida']])}</div>
  <div class="set"><div><b>Sonidos</b></div>${seg('sfx', [[true, 'Sí'], [false, 'No']])}</div>
