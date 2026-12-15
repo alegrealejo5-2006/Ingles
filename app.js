@@ -173,33 +173,68 @@ const onlineUrl = part => 'https://translate.google.com/translate_tts?ie=UTF-8&c
 function deviceSay(text, rate) {
  if (!voices.length) loadVoices();
  const v = enVoice();
- if (TTS && (S.set.voice === 'claude' || (S.set.voice === 'auto' && !v))) { try { TTS.speak(text, { language: 'en', rate: Math.max(0.7, Math.min(1.5, rate)) }).catch(() => {}); } catch (e) {} return true; }
+ if (TTS && (S.set.voice === 'claude' || (S.set.voice === 'auto' && !v))) { try { TTS.speak(Array.isArray(text) ? text.map(s => s.t).join(' ') : cleanSpeech(text), { language: 'en', rate: Math.max(0.7, Math.min(1.5, rate)) }).catch(() => {}); } catch (e) {} return true; }
  if (!synth) return false;
  try {
   playId++; try { player.pause(); } catch (e) {}
   const go = () => {
-   chunks(text).forEach(part => {
+   const list = Array.isArray(text) ? text : [{ t: cleanSpeech(text), lang: 'en' }];
+   const esV = voices.find(x => /^es[-_](419|AR|MX|US)/i.test(x.lang)) || voices.find(x => /^es/i.test(x.lang)) || null;
+   list.forEach(seg => chunks(seg.t).forEach(part => {
     const u = new SpeechSynthesisUtterance(part);
-    if (v) u.voice = v;
-    u.lang = v ? v.lang : (S.set.accent === 'UK' ? 'en-GB' : 'en-US');
+    const es = seg.lang === 'es';
+    if (es ? esV : v) u.voice = es ? esV : v;
+    u.lang = es ? (esV ? esV.lang : 'es-419') : v ? v.lang : (S.set.accent === 'UK' ? 'en-GB' : 'en-US');
     u.rate = rate * 0.95;
     u.onerror = e => { if (e && (e.error === 'interrupted' || e.error === 'canceled')) return; audioFail('Tu celular no tiene voz en inglés. Revisá que tengas internet para escuchar la voz natural.'); };
     synth.speak(u);
-   });
+   }));
    try { synth.resume(); } catch (e) {}
   };
   if (synth.speaking || synth.pending) { synth.cancel(); setTimeout(go, 60); } else go();
   return true;
  } catch (e) { return false; }
 }
+// textos del tutor: mezclan explicación en español con ejemplos en inglés → cada parte con su voz
+const ES_W = new Set('que de la el los las es en un una unos unas para por con se lo le les su sus del al como cuando porque también pero muy más menos esto esta este eso esa ese usá usás usar significa quiere decir oración frase ejemplo ejemplos palabra verbo pasado presente futuro sí y o ni cuál qué cómo hoy mañana bien mal hay tiene tenés podés va van son está están acá así sin sobre entre otro otra otros siempre nunca ya todavía después antes forma ver vos tu tus te mi mis nos yo'.split(' '));
+const EN_W = new Set('the is are was were you i to of and a an in on it have has do does did what this that these those my your he she we they be been will would can could should with for at from not don\'t i\'m it\'s how why where when'.split(' '));
+function cleanSpeech(t) {
+ return String(t).replace(/```[\s\S]*?```/g, ' ').replace(/[`#>_~|]/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/gu, ' ').replace(/^\s*[-•*]\s+/gm, '').replace(/[ \t]+/g, ' ').trim();
+}
+function langOf(s) {
+ if (/[áéíóúñ¿¡]/i.test(s)) return 'es';
+ const ws = s.toLowerCase().match(/[a-z']+/g) || []; let es = 0, en = 0;
+ ws.forEach(w => { if (ES_W.has(w)) es++; if (EN_W.has(w)) en++; });
+ return es > en ? 'es' : en > es ? 'en' : null;
+}
+function segments(raw) { // [{t, lang}]
+ const parts = cleanSpeech(raw).split(/(\*\*[^*]+\*\*|"[^"]+"|“[^”]+”|«[^»]+»|\n+|[.!?:;]\s+|\(|\)|\s[-–—]\s)/).filter(x => x && x.trim());
+ const out = [];
+ parts.forEach(p => {
+  const quoted = /^(\*\*|"|“|«)/.test(p);
+  const t = p.replace(/\*+/g, '').replace(/^["“«]|["”»]$/g, '').trim();
+  if (!t || /^[.!?:;()\-–—]+$/.test(t)) { if (out.length && /[.!?:;]/.test(t)) out[out.length - 1].t += t[0]; return; }
+  const lang = langOf(t) || (quoted ? 'en' : null);
+  const last = out[out.length - 1];
+  if (last && (lang === null || lang === last.lang)) last.t += ' ' + t; else out.push({ t, lang: lang || 'en' });
+ });
+ return out.filter(s => /[a-z0-9áéíóúñ]/i.test(s.t));
+}
+const onlineUrlL = (part, lang) => 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + (lang === 'es' ? 'es-419' : S.set.accent === 'UK' ? 'en-GB' : 'en-US') + '&q=' + encodeURIComponent(part);
 function say(text, slow) {
  text = String(text || '').trim(); if (!text) return;
  const rate = (slow ? 0.72 : 1) * (S.set.rate || 1);
- if (!window.STANDALONE || S.set.voice === 'device') { if (!deviceSay(text, rate)) audioFail('Este navegador no tiene voz en inglés. Probá con Chrome o Safari.'); return; }
- const fallback = () => { if (!deviceSay(text, rate)) audioFail('No se pudo reproducir el audio. Revisá el volumen y que tengas internet.'); };
  const k = audKey(text);
- if (S.set.accent !== 'UK' && AUD.has(k)) return playQueue([(window.AUD_BASE || 'audio/') + k + '.mp3'], rate, () => playQueue(chunks(text).map(onlineUrl), rate, fallback));
- playQueue(chunks(text).map(onlineUrl), rate, fallback);
+ if (window.STANDALONE && S.set.voice !== 'device' && S.set.accent !== 'UK' && AUD.has(k)) {
+  return playQueue([(window.AUD_BASE || 'audio/') + k + '.mp3'], rate, () => playQueue(chunks(text).map(t => onlineUrlL(t, 'en')), rate, () => deviceSay(text, rate)));
+ }
+ const segs = segments(text); if (!segs.length) return;
+ const mixed = segs.some(s => s.lang === 'es');
+ const devFallback = () => { if (!deviceSay(segs, rate)) audioFail('No se pudo reproducir el audio. Revisá el volumen y que tengas internet.'); };
+ if (!window.STANDALONE || S.set.voice === 'device') { if (!deviceSay(mixed ? segs : segs.map(s => s.t).join(' '), rate)) audioFail('Este navegador no tiene voz en inglés. Probá con Chrome o Safari.'); return; }
+ const urls = []; segs.forEach(s => chunks(s.t).forEach(c => urls.push(onlineUrlL(c, s.lang))));
+ playQueue(urls, rate, devFallback);
 }
 window.__aud = { say, player, AUD, audKey, unlocked: () => unlocked };
 let AC = null;
